@@ -1,0 +1,149 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Fields:
+    //   - email: string (required, email format)
+    //   - displayName: string (optional)
+    //   - role: string (required, enum: ['admin', 'staff'])
+    //   - authorUid: string (required, matches document ID)
+    //
+    // Collection: categories
+    // Fields:
+    //   - name: string (required, 1-50 chars)
+    //   - description: string (optional, < 200 chars)
+    //   - authorUid: string (required)
+    //
+    // Collection: products
+    // Fields:
+    //   - name: string (required, 1-100 chars)
+    //   - sku: string (required, 1-50 chars)
+    //   - categoryId: string (required)
+    //   - price: number (required, >= 0)
+    //   - quantity: number (required, >= 0)
+    //   - minStock: number (optional, >= 0)
+    //   - description: string (optional)
+    //   - authorUid: string (required)
+    //   - createdAt: timestamp (required)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: transactions
+    // Fields:
+    //   - productId: string (required)
+    //   - type: string (required, enum: ['IN', 'OUT'])
+    //   - quantity: number (required, > 0)
+    //   - reason: string (optional)
+    //   - date: timestamp (required)
+    //   - authorUid: string (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         (request.auth.token.email == "chharathou12345@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['email', 'displayName', 'role', 'authorUid']) &&
+        data.email is string && isValidEmail(data.email) &&
+        data.role in ['admin', 'staff'] &&
+        data.authorUid == request.auth.uid;
+    }
+
+    function isValidCategory(data) {
+      return hasOnlyAllowedFields(['name', 'description', 'authorUid']) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 50 &&
+        (data.description == null || (data.description is string && data.description.size() <= 200)) &&
+        data.authorUid is string;
+    }
+
+    function isValidProduct(data) {
+      return hasOnlyAllowedFields(['name', 'sku', 'categoryId', 'price', 'quantity', 'minStock', 'description', 'picture', 'brand', 'code', 'manufacturing', 'authorUid', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        data.sku is string && data.sku.size() > 0 && data.sku.size() <= 50 &&
+        data.categoryId is string &&
+        data.price is number && data.price >= 0 &&
+        data.quantity is number && data.quantity >= 0 &&
+        (data.minStock == null || (data.minStock is number && data.minStock >= 0)) &&
+        (data.picture == null || (data.picture is string && data.picture.size() <= 1000)) &&
+        (data.brand == null || (data.brand is string && data.brand.size() <= 100)) &&
+        (data.code == null || (data.code is string && data.code.size() <= 100)) &&
+        (data.manufacturing == null || (data.manufacturing is string && data.manufacturing.size() <= 200)) &&
+        data.authorUid is string;
+    }
+
+    function isValidTransaction(data) {
+      return hasOnlyAllowedFields(['productId', 'type', 'quantity', 'reason', 'date', 'authorUid']) &&
+        data.productId is string &&
+        data.type in ['IN', 'OUT'] &&
+        data.quantity is number && data.quantity > 0 &&
+        data.authorUid is string;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && 
+                      request.resource.data.role == resource.data.role; // Role can't be changed by self
+      allow update: if isAdmin() && isValidUser(request.resource.data);
+    }
+
+    match /categories/{categoryId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidCategory(request.resource.data);
+      allow update: if isAuthenticated() && isValidCategory(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /products/{productId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidProduct(request.resource.data);
+      allow update: if isAuthenticated() && isValidProduct(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /transactions/{transactionId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidTransaction(request.resource.data);
+      allow update: if false; // Transactions are immutable
+      allow delete: if isAdmin();
+    }
+
+    // Default deny
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
